@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# Local data from the demos (never commit generated data)
+*.7z
+*.parquet
+sales_delta/
+csv-*/
+parquet-*/
+data/
