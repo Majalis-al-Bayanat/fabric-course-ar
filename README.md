@@ -1,24 +1,72 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+  <img src="assets/logo-light.png" alt="Majalis al-Bayanat" width="140">
+</picture>
+
 # Microsoft Fabric — من الصفر إلى الإنتاج
 
-**Microsoft Fabric — From Zero to Production** · the code and lab files for the Arabic course on the [Majalis al-Bayanat](https://www.youtube.com/playlist?list=PLZBCfesuiAZ4) YouTube channel.
+**Microsoft Fabric — From Zero to Production**<br>
+The code, notebooks and diagrams for the Arabic course on **مجالس البيانات · Majalis al-Bayanat**
 
-One project runs through the whole course: Contoso retail data, from a source system to Bronze, Silver and Gold layers, a semantic model and a report. Every lesson folder holds what you need to follow that video: notebooks, scripts, expected results and diagrams.
+[![YouTube playlist](https://img.shields.io/badge/YouTube-Playlist-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/playlist?list=PLZBCfesuiAZ4)
+[![Microsoft Fabric](https://img.shields.io/badge/Microsoft-Fabric-0F2D52?logo=microsoft&logoColor=white)](https://learn.microsoft.com/fabric/)
+[![Language](https://img.shields.io/badge/videos-Arabic%20%C2%B7%20EN%20subtitles-C9A227)](https://www.youtube.com/playlist?list=PLZBCfesuiAZ4)
+[![Code: MIT](https://img.shields.io/badge/code-MIT-0F2D52)](LICENSE)
+[![Content: CC BY 4.0](https://img.shields.io/badge/docs%20%26%20diagrams-CC%20BY%204.0-C9A227)](https://creativecommons.org/licenses/by/4.0/)
 
-> الكورس ده مشروع واحد من أول درس لحد آخر Report، على داتا Contoso. كل فولدر هنا فيه ملفات الدرس بتاعه: الـ Notebooks والـ Scripts والنتائج المتوقعة والـ Diagrams. الفيديوهات بالعربي ومعاها subtitles بالإنجليزي.
+</div>
 
-▶️ **Playlist:** https://www.youtube.com/playlist?list=PLZBCfesuiAZ4
+---
 
-## Season 1 · Module 0 — Welcome & Setup
+## About the course
 
-| Lesson | Folder | What's inside |
-|---|---|---|
-| 0.0 From Databases to the Lakehouse | [`0.0-databases-to-lakehouse`](00-welcome-setup/0.0-databases-to-lakehouse) | Optional local DuckDB demo: CSV vs Parquet vs Delta |
-| 0.1 How Fabric is organized | [`0.1-how-fabric-is-organized`](00-welcome-setup/0.1-how-fabric-is-organized) | Diagrams: four levels, two hierarchies, Azure vs Fabric |
-| 0.2 Getting access | [`0.2-getting-access`](00-welcome-setup/0.2-getting-access) | Account paths, trial vs F2, self-check |
-| 0.3 Tour of the Fabric portal | [`0.3-tour-of-fabric-portal`](00-welcome-setup/0.3-tour-of-fabric-portal) | Self-check, naming rules, troubleshooting |
-| 0.4 The Contoso dataset and the project architecture | [`0.4-generating-contoso-dataset-and-project-architecture-well-build`](00-welcome-setup/0.4-generating-contoso-dataset-and-project-architecture-well-build) | `nb_generate_contoso` notebook, `expected_counts.csv`, ER and architecture diagrams |
+One project runs through the whole season: **Contoso** retail data, from a source system to Bronze, Silver and Gold, a semantic model and a report. Every lesson answers three questions: *why this choice, what's the alternative, and when is the alternative better?*
 
-More modules are added as the lessons are published.
+<div dir="rtl">
+
+الكورس ده مشروع واحد من أول درس لحد آخر Report، على داتا Contoso. كل فولدر هنا فيه ملفات الدرس بتاعه: الـ Notebooks والـ Scripts والنتائج المتوقعة والـ Diagrams. الفيديوهات بالعربي ومعاها subtitles بالإنجليزي.
+
+</div>
+
+## Lessons
+
+### Module 0 · Welcome & Setup
+
+| # | Lesson | Folder | Inside |
+|:-:|---|---|---|
+| 0.0 | From Databases to the Lakehouse | [📁 open](00-welcome-setup/0.0-databases-to-lakehouse) | Optional local DuckDB demo: CSV vs Parquet vs Delta |
+| 0.1 | How Fabric is organized | [📁 open](00-welcome-setup/0.1-how-fabric-is-organized) | Diagrams: four levels, two hierarchies, Azure vs Fabric |
+| 0.2 | Getting access | [📁 open](00-welcome-setup/0.2-getting-access) | Account paths, trial vs F2, self-check |
+| 0.3 | Tour of the Fabric portal | [📁 open](00-welcome-setup/0.3-tour-of-fabric-portal) | Self-check, naming rules, troubleshooting |
+| 0.4 | The Contoso dataset and the project architecture | [📁 open](00-welcome-setup/0.4-generating-contoso-dataset-and-project-architecture-well-build) | `nb_generate_contoso` notebook · `expected_counts.csv` · ER and architecture diagrams |
+
+> More modules are added as the lessons are published.
+
+## The project at a glance
+
+```mermaid
+flowchart LR
+    G[Contoso<br>generator] --> S[(WS_Source<br>lh_source)]
+    S -->|pipeline| B[Bronze]
+    B --> SI[Silver]
+    SI --> GO[Gold<br>star schema]
+    GO --> M[Semantic model<br>Direct Lake]
+    M --> R[Report]
+    classDef src fill:#FBF7EF,stroke:#C9A227,color:#0F2D52;
+    classDef lyr fill:#0F2D52,stroke:#0F2D52,color:#FBF7EF;
+    class G,S src;
+    class B,SI,GO,M,R lyr;
+```
+
+| Stage | Built in |
+|---|---|
+| Source (`WS_Source` → `lh_source`) | 0.4 |
+| Bronze | Module 2 |
+| Silver | Module 3 |
+| Gold | Module 4 |
+| Semantic model and report | Module 6 |
 
 ## What you need
 
@@ -27,15 +75,17 @@ More modules are added as the lessons are published.
 
 ## Opening the diagrams
 
-- `.drawio` files: [app.diagrams.net](https://app.diagrams.net) → *Open from device*, or the draw.io desktop app / VS Code extension.
-- `.excalidraw` files: [excalidraw.com](https://excalidraw.com) → *Open*, or drag the file onto the canvas.
+| File type | Open with |
+|---|---|
+| `.drawio` | [app.diagrams.net](https://app.diagrams.net) → *Open from device*, or the draw.io desktop app / VS Code extension |
+| `.excalidraw` | [excalidraw.com](https://excalidraw.com) → *Open*, or drag the file onto the canvas |
 
 ## Questions and issues
 
-Open an issue with the **lesson number** and the **exact error text**. Never paste passwords, connection strings or company data.
+[Open an issue](../../issues/new/choose) with the **lesson number** and the **exact error text**. Never paste passwords, connection strings or company data.
 
 ## License
 
-- Code (notebooks, scripts, SQL): [MIT](LICENSE)
-- Documentation and diagrams: [CC BY 4.0](LICENSE-CONTENT.md)
-- The Contoso data is synthetic, generated by SQLBI's [Contoso Data Generator V2](https://github.com/sql-bi/Contoso-Data-Generator-V2) (MIT). It describes no real company.
+- **Code** (notebooks, Python, SQL): [MIT](LICENSE)
+- **Documentation and diagrams** (Markdown, `.drawio`, `.excalidraw`): [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Reuse them freely with credit to *Majalis al-Bayanat — Microsoft Fabric course* and a link to this repository.
+- **Data:** the Contoso data is synthetic, generated by SQLBI's [Contoso Data Generator V2](https://github.com/sql-bi/Contoso-Data-Generator-V2) (MIT). It describes no real company.

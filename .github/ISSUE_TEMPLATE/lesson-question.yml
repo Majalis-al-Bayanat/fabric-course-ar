@@ -1,0 +1,41 @@
+name: Lesson question or problem
+description: Something in a lesson didn't work, or you have a question about it
+title: "[0.0] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for asking! Please **never paste passwords, connection strings, tokens or company data**.
+        لو سمحت متحطّش أي باسوورد أو connection string أو داتا شركة.
+  - type: input
+    id: lesson
+    attributes:
+      label: Lesson number
+      placeholder: "0.4"
+    validations:
+      required: true
+  - type: dropdown
+    id: capacity
+    attributes:
+      label: Capacity
+      options:
+        - Fabric trial
+        - F2
+        - Other F SKU
+        - Not using Fabric (local demo)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What you did and what happened
+      description: The step in the lesson, and what you saw instead of the expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Exact error text
+      description: Copy and paste it. A screenshot helps too (blur anything private).
+      render: text
