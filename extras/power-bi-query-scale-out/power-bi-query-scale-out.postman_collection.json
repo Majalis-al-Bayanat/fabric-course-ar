@@ -1,0 +1,813 @@
+{
+  "info": {
+    "_postman_id": "4afc984a-b882-4c3d-8cb4-932d1f849ef3",
+    "name": "Power BI Query Scale-Out — Zero-downtime deployment",
+    "description": "# Power BI Query Scale-Out — zero-downtime deployment\n\nDeploy and refresh a Power BI semantic model while report users keep querying the previous version. You turn off automatic replica sync, work on the read-write replica, check it, and then sync the read-only replicas yourself.\n\nCompanion to the Majalis al-Bayanat article. Everything here uses the documented Power BI REST API (`https://api.powerbi.com/v1.0/myorg`).\n\n---\n\n## 1. Pick how you sign in (`auth_mode`)\n\n| `auth_mode` | Who calls the API | What you set | Notes |\n|---|---|---|---|\n| `spn` | Service principal (app) | `tenant_id`, `client_id`, `client_secret` | Client credentials flow. Token fetched and cached automatically. |\n| `user` | You, as a person | `tenant_id`, `client_id` | Device code flow: run folder **0** once, then tokens refresh silently. |\n| `token` | Whoever issued the token | `access_token` | Paste a token you already have (see below). Nothing automatic. |\n\nEvery request inherits **Bearer `{{access_token}}`** from the collection. A collection pre-request script gets or refreshes the token before each call for `spn` and `user`. Switching `auth_mode` forces a new token.\n\n### Service principal (`spn`)\n1. **App registration** in Microsoft Entra ID → create a client secret. No API permissions are needed for Power BI. With an SPN, access comes from tenant settings and workspace roles, not from Entra app permissions.\n2. **Tenant setting** (Admin portal → Tenant settings → Developer settings): **Service principals can call Fabric public APIs** = Enabled, ideally scoped to a security group that contains the SPN. Older tenants show it as *Allow service principals to use Power BI APIs*.\n   - *Why:* without it, every call returns 401 even with a valid token.\n   - *Risk:* any SPN in that group can call the APIs on everything it's been given access to. Keep the group small.\n3. **Workspace role:** add the SPN to the workspace as **Member** or **Admin**.\n4. Put the secret in the **Current value** of `client_secret` only (or Postman Vault), so it never syncs or exports.\n\n### User (`user`)\n1. **App registration:** Authentication → *Allow public client flows* = **Yes**. API permissions → Power BI Service → delegated `Dataset.ReadWrite.All` and `Workspace.Read.All` (grant admin consent if your tenant requires it).\n2. You need a workspace role that can write to the model (Contributor or above).\n3. Run **0. Sign in as a user → Step 1**, sign in at microsoft.com/devicelogin, then **Step 2**.\n\n### Paste a token (`token`)\nAny of these give you a Power BI access token for your own account:\n- Azure CLI: `az account get-access-token --resource https://analysis.windows.net/powerbi/api --query accessToken -o tsv`\n- PowerShell (MicrosoftPowerBIMgmt): `Connect-PowerBIServiceAccount; (Get-PowerBIAccessToken)['Authorization'] -replace 'Bearer ',''`\n\nTokens last about an hour. Paste a new one when you get 401.\n\n---\n\n## 2. Set the target\nSet `workspace_name` and `dataset_name`, then run folder **1** to fill `workspace_id` and `dataset_id`, or paste the IDs from the Power BI URL.\n\n## 3. Run the deployment\nFolder **2** checks prerequisites and turns QSO on (once per model). Folder **3** is the zero-downtime run, in order. Each request's description says what it does and why; the Tests tab prints results to the Postman console.\n\n---\n\n## Pitfalls\n- **Scheduled refresh and UI refresh always sync**, even with auto sync off. Pause the schedule first (3 → 1b).\n- **Unsupported while auto sync is off:** adding/deleting roles, role membership, data source changes, deleting DirectQuery/Dual data sources, OLS and dynamic RLS changes. Disable scale-out, wait a few minutes, change, re-enable.\n- **No rollback** after a sync. A broken deployment needs a new deployment.\n- **XMLA clients connect to read-write by default**, so they see changes immediately. Live connection reports in the Service always use read-only replicas, even with `?readwrite`.\n- **Memory:** during the refresh the model exists roughly twice in memory. Check your SKU's model memory limit.\n\n## Microsoft Learn\n- [Power BI semantic model scale-out](https://learn.microsoft.com/power-bi/enterprise/service-premium-scale-out)\n- [Configure semantic model scale-out](https://learn.microsoft.com/power-bi/enterprise/service-premium-scale-out-configure)\n- [Synchronize scale-out replicas](https://learn.microsoft.com/power-bi/enterprise/service-premium-scale-out-sync-replica)\n- [Enhanced refresh](https://learn.microsoft.com/power-bi/connect-data/asynchronous-refresh)\n- [Developer tenant settings](https://learn.microsoft.com/fabric/admin/service-admin-portal-developer)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// ---- Collection auth: spn | user | token -------------------------------",
+          "// Runs before every request. Skips Microsoft Entra sign-in calls.",
+          "const host = pm.request.url.getHost() || '';",
+          "if (!host.includes('login.microsoftonline.com')) {",
+          "  const v = k => pm.collectionVariables.get(k) || pm.environment.get(k) || '';",
+          "  const setv = (k, val) => pm.collectionVariables.set(k, val);",
+          "  const mode = (v('auth_mode') || 'spn').toLowerCase();",
+          "  const tenant = v('tenant_id');",
+          "  const exp = Number(v('token_expires_at') || 0);",
+          "  const fresh = v('access_token') && v('token_mode') === mode && exp - 120000 > Date.now();",
+          "  const scopeUser = v('scope_user');",
+          "  const tokenUrl = `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`;",
+          "  const save = (json, m) => {",
+          "    setv('access_token', json.access_token);",
+          "    setv('token_expires_at', String(Date.now() + (json.expires_in || 3600) * 1000));",
+          "    setv('token_mode', m);",
+          "    if (json.refresh_token) setv('refresh_token', json.refresh_token);",
+          "  };",
+          "  const call = (form, m, label) => pm.sendRequest({",
+          "    url: tokenUrl, method: 'POST',",
+          "    header: { 'Content-Type': 'application/x-www-form-urlencoded' },",
+          "    body: { mode: 'urlencoded', urlencoded: Object.entries(form).map(([key, value]) => ({ key, value })) }",
+          "  }, (err, res) => {",
+          "    if (err) { console.error(label, err); return; }",
+          "    const j = res.json();",
+          "    if (j.access_token) { save(j, m); console.log(`${label}: token acquired (${m})`); }",
+          "    else console.error(`${label} failed:`, j.error, j.error_description);",
+          "  });",
+          "",
+          "  if (mode === 'token') {",
+          "    if (!v('access_token')) console.warn('auth_mode=token but access_token is empty. Paste a token into the access_token variable.');",
+          "  } else if (!fresh) {",
+          "    if (!tenant || !v('client_id')) {",
+          "      console.error('Set tenant_id and client_id first (collection variables).');",
+          "    } else if (mode === 'spn') {",
+          "      call({ grant_type: 'client_credentials', client_id: v('client_id'), client_secret: v('client_secret'),",
+          "             scope: 'https://analysis.windows.net/powerbi/api/.default' }, 'spn', 'SPN sign-in');",
+          "    } else if (mode === 'user') {",
+          "      if (v('refresh_token') && v('token_mode') === 'user') {",
+          "        call({ grant_type: 'refresh_token', client_id: v('client_id'), refresh_token: v('refresh_token'),",
+          "               scope: scopeUser }, 'user', 'User token refresh');",
+          "      } else {",
+          "        console.error('auth_mode=user: no session yet. Run \"0. Sign in as a user > Step 1\" and \"Step 2\" first.');",
+          "      }",
+          "    }",
+          "  }",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "auth_mode",
+      "value": "spn",
+      "type": "string",
+      "description": "spn | user | token"
+    },
+    {
+      "key": "tenant_id",
+      "value": "",
+      "type": "string",
+      "description": "Directory (tenant) ID or domain, e.g. contoso.onmicrosoft.com"
+    },
+    {
+      "key": "client_id",
+      "value": "",
+      "type": "string",
+      "description": "Application (client) ID of your Entra app registration"
+    },
+    {
+      "key": "client_secret",
+      "value": "",
+      "type": "secret",
+      "description": "SPN only. Set the CURRENT value only, or use Postman Vault."
+    },
+    {
+      "key": "scope_user",
+      "value": "https://analysis.windows.net/powerbi/api/Dataset.ReadWrite.All https://analysis.windows.net/powerbi/api/Workspace.Read.All offline_access",
+      "type": "string",
+      "description": "Delegated scopes for auth_mode=user"
+    },
+    {
+      "key": "base_url",
+      "value": "https://api.powerbi.com/v1.0/myorg",
+      "type": "string",
+      "description": "Power BI REST API root"
+    },
+    {
+      "key": "workspace_name",
+      "value": "",
+      "type": "string",
+      "description": "Used by 1. Find IDs"
+    },
+    {
+      "key": "dataset_name",
+      "value": "",
+      "type": "string",
+      "description": "Semantic model name, used by 1. Find IDs"
+    },
+    {
+      "key": "workspace_id",
+      "value": "",
+      "type": "string",
+      "description": "Filled by 1. Find IDs, or paste from the URL"
+    },
+    {
+      "key": "dataset_id",
+      "value": "",
+      "type": "string",
+      "description": "Filled by 1. Find IDs, or paste from the URL"
+    },
+    {
+      "key": "access_token",
+      "value": "",
+      "type": "secret",
+      "description": "Managed by the collection (spn/user) or pasted (token)"
+    },
+    {
+      "key": "refresh_token",
+      "value": "",
+      "type": "secret",
+      "description": "auth_mode=user only. Managed automatically."
+    },
+    {
+      "key": "token_expires_at",
+      "value": "",
+      "type": "string",
+      "description": "Managed automatically (epoch ms)"
+    },
+    {
+      "key": "token_mode",
+      "value": "",
+      "type": "string",
+      "description": "Managed automatically"
+    },
+    {
+      "key": "device_code",
+      "value": "",
+      "type": "string",
+      "description": "Managed by folder 0"
+    },
+    {
+      "key": "refresh_id",
+      "value": "",
+      "type": "string",
+      "description": "Saved by 4a/4b"
+    },
+    {
+      "key": "schedule_was_enabled",
+      "value": "",
+      "type": "string",
+      "description": "Saved by 1a"
+    },
+    {
+      "key": "in_sync",
+      "value": "",
+      "type": "string",
+      "description": "Saved by step 7"
+    },
+    {
+      "key": "qso_auto_sync",
+      "value": "",
+      "type": "string",
+      "description": "Saved by Get semantic model"
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Sign in as a user (device code)",
+      "description": "Only needed when `auth_mode` = `user`. Skip this folder for `spn` and `token`.\n\n**How it works:** the device code flow lets you sign in as yourself in a browser, so no redirect URI is needed in Postman.\n\n1. Send **Step 1**. Open the URL it prints (https://microsoft.com/devicelogin) and type the code.\n2. Sign in with your work account and accept the consent prompt.\n3. Send **Step 2**. It saves `access_token` and `refresh_token`.\n\nAfter that, the collection refreshes your token silently until the refresh token expires (sliding window, typically up to 90 days). To sign out, clear `access_token`, `refresh_token` and `token_mode`.\n\n**App registration needs:** Authentication → *Allow public client flows* = **Yes**, plus delegated Power BI Service permissions `Dataset.ReadWrite.All` and `Workspace.Read.All`.\n\n> Some tenants block device code flow with Conditional Access. If Step 2 returns `AADSTS50199`/`AADSTS530033`-style errors, use `auth_mode` = `token` instead (see the collection docs).",
+      "item": [
+        {
+          "name": "Step 1 — Start device sign-in",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "https://login.microsoftonline.com/{{tenant_id}}/oauth2/v2.0/devicecode"
+            },
+            "description": "Starts the [device authorization grant](https://learn.microsoft.com/entra/identity-platform/v2-oauth2-device-code). Saves `device_code` and shows the sign-in code in the **Visualize** tab and the console.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "client_id",
+                  "value": "{{client_id}}",
+                  "type": "text"
+                },
+                {
+                  "key": "scope",
+                  "value": "{{scope_user}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "pm.test('Device code issued', () => pm.expect(j.device_code).to.be.a('string'));",
+                  "pm.collectionVariables.set('device_code', j.device_code);",
+                  "console.log(j.message);",
+                  "pm.visualizer.set(`<div style=\"font:16px sans-serif;padding:16px\">",
+                  "<p>1. Open <a href=\"{{u}}\" target=\"_blank\">{{u}}</a></p>",
+                  "<p>2. Enter this code: <b style=\"font-size:28px;letter-spacing:3px\">{{c}}</b></p>",
+                  "<p>3. Then send <b>Step 2</b>. The code expires in {{m}} minutes.</p></div>`,",
+                  "{ u: j.verification_uri, c: j.user_code, m: Math.round(j.expires_in / 60) });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Step 2 — Finish sign-in (get tokens)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "https://login.microsoftonline.com/{{tenant_id}}/oauth2/v2.0/token"
+            },
+            "description": "Exchanges the device code for tokens and saves them. If it returns `authorization_pending`, finish the browser sign-in and send it again.",
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "grant_type",
+                  "value": "urn:ietf:params:oauth:grant-type:device_code",
+                  "type": "text"
+                },
+                {
+                  "key": "client_id",
+                  "value": "{{client_id}}",
+                  "type": "text"
+                },
+                {
+                  "key": "device_code",
+                  "value": "{{device_code}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "if (j.access_token) {",
+                  "  pm.collectionVariables.set('access_token', j.access_token);",
+                  "  pm.collectionVariables.set('refresh_token', j.refresh_token || '');",
+                  "  pm.collectionVariables.set('token_expires_at', String(Date.now() + j.expires_in * 1000));",
+                  "  pm.collectionVariables.set('token_mode', 'user');",
+                  "  pm.collectionVariables.unset('device_code');",
+                  "  pm.test('Signed in as user', () => pm.expect(j.access_token).to.be.a('string'));",
+                  "} else {",
+                  "  pm.test(`Not signed in yet: ${j.error}`, () => pm.expect.fail(j.error_description));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. Find IDs",
+      "description": "Fills `workspace_id` and `dataset_id` from the names you set in `workspace_name` and `dataset_name`. You can also paste the IDs yourself from the Power BI URL:\n`app.powerbi.com/groups/<workspace_id>/datasets/<dataset_id>/...`",
+      "item": [
+        {
+          "name": "Get workspace by name",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups?$filter=name eq '{{workspace_name}}'"
+            },
+            "description": "[Groups - Get Groups](https://learn.microsoft.com/rest/api/power-bi/groups/get-groups). Saves `workspace_id`.\n\nScope (user): `Workspace.Read.All`. An SPN only sees workspaces it's a member of."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const name = pm.collectionVariables.get('workspace_name');",
+                  "const list = pm.response.json().value || [];",
+                  "const hit = list.find(w => w.name === name) || (list.length === 1 ? list[0] : null);",
+                  "if (hit) { pm.collectionVariables.set('workspace_id', hit.id); console.log('workspace_id =', hit.id, hit.name); }",
+                  "pm.test('workspace_id set', () => pm.expect(hit, 'No workspace matched workspace_name').to.be.ok);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get semantic models in workspace",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets"
+            },
+            "description": "[Datasets - Get Datasets In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/get-datasets-in-group). Saves `dataset_id` and prints each model's `queryScaleOutSettings` to the console."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const name = pm.collectionVariables.get('dataset_name');",
+                  "const list = pm.response.json().value || [];",
+                  "const hit = list.find(d => d.name === name) || (list.length === 1 ? list[0] : null);",
+                  "if (hit) { pm.collectionVariables.set('dataset_id', hit.id); console.log('dataset_id =', hit.id, hit.name); }",
+                  "pm.test('dataset_id set', () => pm.expect(hit, 'No semantic model matched dataset_name').to.be.ok);",
+                  "console.table(list.map(d => ({ name: d.name, id: d.id, qso: JSON.stringify(d.queryScaleOutSettings || {}) })));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. One-time setup",
+      "description": "Check the model and turn Query Scale-Out on. You only need this once per semantic model. (You can also turn QSO on in the Service: semantic model Settings → Query scale-out. Auto sync can only be changed by API.)\n\n**Prerequisites**\n- Workspace on a Fabric F SKU, Premium P SKU, PPU or A SKU capacity.\n- *Large semantic model storage format* turned on for the model (`targetStorageMode` = `PremiumFiles`).\n- Tenant setting **Scale out queries for large semantic models** = Enabled (default). Turning it on doesn't enable QSO on any model; you do that per model below.",
+      "item": [
+        {
+          "name": "Get semantic model (check QSO settings)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}"
+            },
+            "description": "[Datasets - Get Dataset In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/get-dataset-in-group). Shows `queryScaleOutSettings` and checks `targetStorageMode` = `PremiumFiles`.\n\n- `maxReadOnlyReplicas`: `0` = off, `-1` = on with automatic replica count, `1–64` = on with a cap.\n- `autoSyncReadOnlyReplicas`: `true` = replicas follow every change automatically."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const d = pm.response.json();",
+                  "const q = d.queryScaleOutSettings || {};",
+                  "console.log('Semantic model:', d.name, '| targetStorageMode:', d.targetStorageMode);",
+                  "console.log('queryScaleOutSettings:', JSON.stringify(q));",
+                  "pm.test('Large storage format (PremiumFiles)', () => pm.expect(d.targetStorageMode).to.eql('PremiumFiles'));",
+                  "pm.collectionVariables.set('qso_auto_sync', String(q.autoSyncReadOnlyReplicas));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Enable Query Scale-Out",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}"
+            },
+            "description": "[Datasets - Update Dataset In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/update-dataset-in-group). `-1` lets Power BI decide how many read-only replicas to run.\n\nScope (user): `Dataset.ReadWrite.All`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"queryScaleOutSettings\": {\n    \"maxReadOnlyReplicas\": -1,\n    \"autoSyncReadOnlyReplicas\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Success (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Disable Query Scale-Out",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}"
+            },
+            "description": "Sets `maxReadOnlyReplicas` to `0`.\n\n**When you need this:** with auto sync off, these changes aren't supported: adding or deleting roles, changing role members, changing a data source, deleting a data source used by DirectQuery or Dual tables, and changing OLS or dynamic RLS expressions. Microsoft's guidance is to disable scale-out, wait a few minutes, make the change, then enable it again. See [Power BI semantic model scale-out](https://learn.microsoft.com/power-bi/enterprise/service-premium-scale-out).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"queryScaleOutSettings\": {\n    \"maxReadOnlyReplicas\": 0\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Success (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Zero-downtime deployment (run in order)",
+      "description": "Deploy model changes while report users keep querying the old version. Run the requests top to bottom.\n\n**Order**\n1. Pause the scheduled refresh (it always syncs, even with auto sync off).\n2. Turn auto sync off.\n3. **Deploy your model changes** with your usual tool: Git integration, Tabular Editor, or any XMLA-based deployment. Changes land on the read-write replica only. (No request here.)\n4. Refresh the read-write replica: basic **or** enhanced refresh. Don't use *Refresh now* in the Service UI, because UI refreshes always sync.\n5. **Verify on the read-write replica** before users see it: connect over the XMLA endpoint with DAX Studio or SSMS (XMLA clients connect to read-write by default) and run your checks. (No request here.)\n6. Trigger the sync.\n7. Poll sync status until `commitVersion` = `minActiveReadVersion`.\n8. Turn auto sync back on, then restore the refresh schedule.\n\n**Refresh methods vs. sync (auto sync off)**\n\n| Refresh method | Sync |\n|---|---|\n| Service UI (Refresh now) | Always syncs |\n| Scheduled refresh | Always syncs |\n| Basic REST API | Manual sync required |\n| Enhanced REST API | Manual sync required |\n| XMLA / TMSL | Manual sync required |\n\n**Not a rollback:** once you sync, there's no way back to the old version except a new deployment. Breaking changes (a removed column or measure that a report uses) still break reports after the sync.",
+      "item": [
+        {
+          "name": "1a. Get refresh schedule (remember state)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/refreshSchedule"
+            },
+            "description": "[Datasets - Get Refresh Schedule In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/get-refresh-schedule-in-group). Saves `schedule_was_enabled` so step 8b only turns the schedule back on if it was on before."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const s = pm.response.json();",
+                  "pm.collectionVariables.set('schedule_was_enabled', String(!!s.enabled));",
+                  "console.log('Refresh schedule enabled:', s.enabled, '| days:', (s.days || []).join(','), '| times:', (s.times || []).join(','));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1b. Pause scheduled refresh",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/refreshSchedule"
+            },
+            "description": "[Datasets - Update Refresh Schedule In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/update-refresh-schedule-in-group). Scheduled refresh **always syncs**, even with auto sync off, so a run in the middle would push the new version to users before you check it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"value\": {\n    \"enabled\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Success (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2. Turn auto sync OFF",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}"
+            },
+            "description": "[Datasets - Update Dataset In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/update-dataset-in-group). From now on, read-only replicas stay on the current version until you sync manually. This setting isn't in the Service UI; the API is the only way to change it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"queryScaleOutSettings\": {\n    \"autoSyncReadOnlyReplicas\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Success (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4a. Refresh read-write replica (basic)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/refreshes"
+            },
+            "description": "[Datasets - Refresh Dataset In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/refresh-dataset-in-group). A normal full refresh. Service principals must use `NoNotification`.\n\nUse **4b** instead if you need to choose tables or partitions, or control `commitMode` and parallelism.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"notifyOption\": \"NoNotification\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Refresh accepted (202)', () => pm.response.to.have.status(202));",
+                  "const loc = pm.response.headers.get('Location') || '';",
+                  "const id = loc.split('/').filter(Boolean).pop() || pm.response.headers.get('RequestId') || '';",
+                  "if (id) { pm.collectionVariables.set('refresh_id', id); console.log('refresh_id =', id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4b. Refresh read-write replica (enhanced)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/refreshes"
+            },
+            "description": "[Enhanced refresh with the Power BI REST API](https://learn.microsoft.com/power-bi/connect-data/asynchronous-refresh). Any property in the body switches the call to enhanced refresh.\n\n- `commitMode: transactional` commits everything or nothing.\n- Add `\"objects\": [{\"table\": \"Sales\"}]` to refresh only specific tables or partitions.\n- Saves `refresh_id` from the `Location` header for **4c**.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"type\": \"full\",\n  \"commitMode\": \"transactional\",\n  \"maxParallelism\": 4,\n  \"retryCount\": 1,\n  \"applyRefreshPolicy\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Refresh accepted (202)', () => pm.response.to.have.status(202));",
+                  "const loc = pm.response.headers.get('Location') || '';",
+                  "const id = loc.split('/').filter(Boolean).pop() || pm.response.headers.get('RequestId') || '';",
+                  "if (id) { pm.collectionVariables.set('refresh_id', id); console.log('refresh_id =', id); }"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4c. Get enhanced refresh status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/refreshes/{{refresh_id}}"
+            },
+            "description": "[Datasets - Get Refresh Execution Details In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/get-refresh-execution-details-in-group). Send until `status` = `Completed`. Works only for refreshes started with **4b**."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = pm.response.json();",
+                  "console.log('status:', r.status, '| extendedStatus:', r.extendedStatus, '| start:', r.startTime, '| end:', r.endTime);",
+                  "pm.test(`Refresh status: ${r.extendedStatus || r.status}`, () => pm.expect(['Failed', 'Cancelled']).to.not.include(r.status));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4d. Get refresh history (last 5)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/refreshes?$top=5"
+            },
+            "description": "[Datasets - Get Refresh History In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/get-refresh-history-in-group). Use this to follow a basic refresh (**4a**). The newest entry is first; `Unknown` means still running."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const r = (pm.response.json().value || [])[0] || {};",
+                  "console.log('latest:', r.refreshType, r.status, r.startTime, '→', r.endTime || '(running)');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "6. Sync read-only replicas",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/queryScaleOut/sync"
+            },
+            "description": "[Datasets - Trigger Query Scale Out Sync In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/trigger-query-scale-out-sync-in-group). Copies the read-write replica to the read-only replicas. This is the moment users start seeing the new version. Sync isn't instant; poll **7**."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Success (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "7. Get sync status (poll until in sync)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/queryScaleOut/syncStatus"
+            },
+            "description": "[Datasets - Get Query Scale Out Sync Status In Group](https://learn.microsoft.com/rest/api/power-bi/datasets/get-query-scale-out-sync-status-in-group).\n\n- `commitVersion` / `commitTimestamp`: the read-write replica.\n- `minActiveReadVersion` / `minActiveReadTimestamp`: the read-only replicas.\n- In sync when they're equal. The test turns green then.\n- Empty response or `scaleOutStatus: Unavailable`: load the read-write replica (run a query or a refresh) and check again."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const s = pm.response.json();",
+                  "const inSync = s.commitVersion !== undefined && s.commitVersion === s.minActiveReadVersion;",
+                  "pm.collectionVariables.set('in_sync', String(inSync));",
+                  "console.log(`scaleOutStatus=${s.scaleOutStatus} | commitVersion (read-write)=${s.commitVersion} | minActiveReadVersion (read-only)=${s.minActiveReadVersion} | triggerReason=${s.triggerReason}`);",
+                  "pm.test(inSync ? 'Replicas are in sync' : 'Replicas NOT in sync yet — send again in a few seconds', () => pm.expect(inSync).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8a. Turn auto sync back ON",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}"
+            },
+            "description": "Restores the default so future refreshes reach users automatically.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"queryScaleOutSettings\": {\n    \"autoSyncReadOnlyReplicas\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Success (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8b. Restore scheduled refresh",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/groups/{{workspace_id}}/datasets/{{dataset_id}}/refreshSchedule"
+            },
+            "description": "Turns the schedule back on. Skip this if `schedule_was_enabled` is `false` (it was off before you started).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"value\": {\n    \"enabled\": true\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Success (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
