@@ -44,6 +44,14 @@ One project runs through the whole season: **Contoso** retail data, from a sourc
 
 > More modules are added as the lessons are published.
 
+### Extras
+
+Standalone material from articles and community sessions, outside the lesson sequence.
+
+| Topic | Folder | Inside |
+|---|---|---|
+| Zero-downtime semantic model deployment with Query Scale-Out | [📁 open](extras/power-bi-query-scale-out) | Postman collection (SPN, user or token sign-in) · companion to the LinkedIn article |
+
 ## The project at a glance
 
 ```mermaid
