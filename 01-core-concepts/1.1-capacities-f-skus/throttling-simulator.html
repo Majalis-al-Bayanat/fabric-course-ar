@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fabric smoothing and throttling simulator · Majalis al-Bayanat</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css">
+<style>
+:root{--navy:#0F2D52;--gold:#C9A227;--cream:#FBF7EF;--text-primary:#1a1a1a;--text-secondary:#5e5e5e;--bg-neutral:#f1ece2;--border:rgba(15,45,82,.15);--border-accent:#0F2D52;--text-accent:#0F2D52;--text-success:#0f6e56;--text-warning:#854f0b;--text-danger:#a32d2d;--radius:8px;--font-mono:'IBM Plex Mono',monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--cream);color:var(--text-primary);font-family:'IBM Plex Sans',system-ui,sans-serif;font-size:15px}
+.wrap{max-width:980px;margin:0 auto;padding:24px 28px 40px}
+h1{font-size:22px;font-weight:500;color:var(--navy);margin:0 0 4px}
+.sub{font-size:13px;color:var(--text-secondary);margin:0 0 18px}
+.sub b{color:var(--gold);font-weight:500}
+button{font-family:inherit;font-size:14px;background:#fff;border:0.5px solid rgba(15,45,82,.35);border-radius:var(--radius);padding:7px 12px;cursor:pointer;color:var(--text-primary);display:inline-flex;align-items:center;gap:6px}
+button:hover{background:#f6f1e6}
+input[type=range]{accent-color:var(--navy)}
+.row{display:flex;align-items:center;gap:10px;margin:0 0 8px;flex-wrap:wrap}
+.row label{font-size:13px;color:var(--text-secondary)}
+.row output{font-size:13px;font-weight:500;min-width:58px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+.stat{background:var(--bg-neutral);border-radius:var(--radius);padding:8px 12px}
+.stat .l{font-size:12px;color:var(--text-secondary)}
+.stat .v{font-size:20px;font-weight:500;font-variant-numeric:tabular-nums}
+.ops{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.op{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);border:0.5px solid var(--border);border-radius:var(--radius);padding:3px 8px;background:#fff}
+.sw{width:10px;height:10px;border-radius:2px;display:inline-block}
+.err{font-size:13px;color:var(--text-danger);min-height:18px;margin:2px 0}
+.log{font-size:12px;color:var(--text-secondary);font-family:var(--font-mono);line-height:1.6;min-height:96px;margin-top:8px}
+.box{border:0.5px solid var(--border);border-radius:12px;padding:10px 12px;margin:0 0 10px;background:#fff}
+.bt{font-size:12px;color:var(--text-secondary);margin:0 0 6px}
+.det{font-size:13px;font-family:var(--font-mono);color:var(--text-primary);background:var(--bg-neutral);border-radius:var(--radius);padding:6px 10px;margin:6px 0 10px;min-height:20px}
+.sc.on{border:1.5px solid var(--navy);color:var(--navy);font-weight:500}
+.panel{background:#fff;border-radius:12px;border:0.5px solid var(--border);padding:12px 14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Smoothing and throttling, one timepoint at a time</h1>
+<p class="sub">مجالس البيانات · Microsoft Fabric · <b>Teaching model</b>: fixed smoothing window per operation, simplified carryforward bucket. Real Fabric windows are 5 to 64 min for interactive work.</p>
+<div class="row" style="gap:8px">
+<span style="font-size:13px;color:var(--text-secondary)">Scenario</span>
+<button class="sc" data-s="1">One operation</button>
+<button class="sc" data-s="2">Two operations</button>
+<button class="sc" data-s="3">Busy users</button>
+</div>
+<div class="box">
+<div class="bt">Add an operation</div>
+<div class="row"><label for="st">Runs at</label><input type="range" id="st" min="0" max="80" step="1" value="6" style="flex:1;min-width:140px"><output id="stO">02:01:00</output>
+<label for="sz">Raw size</label><input type="range" id="sz" min="20" max="300" step="10" value="200" style="width:110px"><output id="szO">200%</output>
+<label for="wn">Smoothed over</label><input type="range" id="wn" min="10" max="30" step="2" value="10" style="width:90px"><output id="wnO">5 min</output>
+<button id="add"><i class="ti ti-plus" aria-hidden="true"></i> Add operation</button></div>
+<div class="err" id="err"></div>
+</div>
+<div class="box">
+<div class="row" style="margin:0 0 6px"><label style="display:flex;align-items:center;gap:6px;color:var(--text-primary)"><input type="checkbox" id="uen"> Users querying the reports</label><span class="bt" style="margin:0">a new batch every 30 s, each smoothed over 5 min</span></div>
+<div class="row"><label for="ra">From</label><input type="range" id="ra" min="0" max="80" step="1" value="6" style="flex:1;min-width:110px"><output id="raO">02:01:00</output>
+<label for="rb">until</label><input type="range" id="rb" min="0" max="80" step="1" value="34" style="flex:1;min-width:110px"><output id="rbO">02:15:00</output>
+<label for="rsz">each batch</label><input type="range" id="rsz" min="10" max="300" step="10" value="200" style="width:90px"><output id="rszO">200%</output></div>
+<div class="row" style="margin:0"><label for="base">Background base</label><input type="range" id="base" min="0" max="80" step="5" value="20" style="width:120px"><output id="baseO">20%</output></div>
+</div>
+<div class="row" style="gap:8px">
+<button id="play"><i class="ti ti-player-play" aria-hidden="true"></i> Play</button>
+<button id="step"><i class="ti ti-player-track-next" aria-hidden="true"></i> +30 s</button>
+<button id="reset"><i class="ti ti-refresh" aria-hidden="true"></i> Reset</button>
+<label for="spd" style="margin-left:auto">Speed</label><input type="range" id="spd" min="1" max="10" step="1" value="4" style="width:90px">
+</div>
+<div class="stats">
+<div class="stat"><div class="l" id="sTl">Clock</div><div class="v" id="sT">01:58:00</div></div>
+<div class="stat"><div class="l" id="sUl">Timepoint just closed</div><div class="v" id="sU">–</div></div>
+<div class="stat"><div class="l">Carryforward (future used)</div><div class="v" id="sD">0 min</div></div>
+<div class="stat"><div class="l">Stage</div><div class="v" id="sS" style="font-size:16px;padding-top:3px">Overage protection</div></div>
+</div>
+<div class="ops" id="ops"></div>
+<div class="row" style="gap:8px;margin:4px 0">
+<button id="left"><i class="ti ti-chevron-left" aria-hidden="true"></i> Earlier</button>
+<input type="range" id="scrub" min="0" max="0" step="1" value="0" style="flex:1" aria-label="Pan timeline">
+<button id="right">Later <i class="ti ti-chevron-right" aria-hidden="true"></i></button>
+<button id="follow"><i class="ti ti-clock" aria-hidden="true"></i> Follow now</button>
+</div>
+<div class="panel">
+<svg id="chart" viewBox="0 0 680 280" width="100%" role="img" aria-label="Timeline of 30-second timepoints with stacked smoothed slices per operation" style="cursor:pointer">
+<defs>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#ec4647" opacity=".25"/><line x1="0" y1="0" x2="0" y2="6" stroke="#ec4647" stroke-width="2.5"/></pattern>
+<pattern id="pay" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="6" height="6" fill="#1d9e75" opacity=".2"/><line x1="0" y1="0" x2="0" y2="6" stroke="#1d9e75" stroke-width="2"/></pattern>
+</defs><g id="g"></g></svg>
+</div>
+<div class="det" id="det">Click any bar to see what it's made of.</div>
+<div style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--text-secondary);margin:2px 0 10px">
+<span style="display:flex;align-items:center;gap:5px"><i class="sw" style="background:#5e5e5e"></i>Background base</span>
+<span style="display:flex;align-items:center;gap:5px"><i class="sw" style="background:#257de0"></i>Operation slice (paid)</span>
+<span style="display:flex;align-items:center;gap:5px"><i class="sw" style="background:#257de0;opacity:.3"></i>Slice booked for the future</span>
+<span style="display:flex;align-items:center;gap:5px"><i class="sw" style="background:#afa9ec"></i>Users' queries</span>
+<span style="display:flex;align-items:center;gap:5px"><i class="sw" style="border:1.5px dashed #257de0;width:8px;height:8px"></i>Raw spike</span>
+<span style="display:flex;align-items:center;gap:5px"><svg width="10" height="10"><rect width="10" height="10" fill="url(#hatch)"/></svg>Above 100% → carryforward</span>
+<span style="display:flex;align-items:center;gap:5px"><svg width="10" height="10"><rect width="10" height="10" fill="url(#pay)"/></svg>Spare room → burndown</span>
+</div>
+<div class="panel"><svg id="bucket" viewBox="0 0 680 86" width="100%" role="img" aria-label="Carryforward bucket"></svg></div>
+<div class="log" id="log"></div>
+</div>
+<script>
+const COL=['#257de0','#f47230','#00b894','#f2a600','#ee7fac','#008a17','#ec4647'],REP='#afa9ec';
+const W=680,H=280,PL=40,PR=10,PT=16,PB=26,VIEW=50;
+const $=id=>document.getElementById(id);
+let now,ops,hist,debt,log,base=20,timer=null,cid=0,nid=0,vs=0,follow=true,sel=-1,uOn=false,scen=1;
+const clk=k=>{const s=118*60+k*30,h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')+':'+String(x).padStart(2,'0')};
+const stage=d=>{const m=d/200;return m>60?2:m>10?1:0};
+const r1=v=>Math.round(v*10)/10;
+function addEv(t){log.push(t);if(log.length>6)log.shift()}
+function stop(){clearInterval(timer);timer=null;$('play').innerHTML='<i class="ti ti-player-play" aria-hidden="true"></i> Play'}
+function reset(){
+ stop();now=0;ops=[];hist=[];debt=0;log=[];cid=0;nid=0;sel=-1;follow=true;uOn=false;
+ addOp(4,200,10,true);
+ if(scen===2)addOp(6,200,10,true);
+ $('uen').checked=scen===3;
+ if(scen===3){$('ra').value=6;$('rb').value=34;$('rsz').value=200;$('raO').textContent=clk(6);$('rbO').textContent=clk(34);$('rszO').textContent='200%'}
+ document.querySelectorAll('.sc').forEach(b=>b.classList.toggle('on',+b.dataset.s===scen));
+ $('det').textContent='Click any bar to see what it\'s made of.';draw();
+}
+function addOp(s,size,win,quiet,repeat){
+ if(s<now){$('err').textContent='That time has passed. Pick '+clk(now)+' or later.';return}
+ $('err').textContent='';
+ ops.push({n:repeat?0:++nid,s,size,win,c:repeat?REP:COL[cid++%COL.length],st:'waiting',repeat});
+ if(!quiet&&!repeat)addEv(clk(now)+'  added #'+nid+': '+size+'% at '+clk(s));
+ draw();
+}
+function usersOn(){return $('uen').checked&&+$('rb').value>+$('ra').value}
+function tick(){
+ const k=now,stg=stage(debt),ra=+$('ra').value,rb=+$('rb').value,rsz=+$('rsz').value;
+ const inU=usersOn()&&k>=ra&&k<rb;
+ if(inU&&!uOn){uOn=true;addEv(clk(k)+'  users start querying: '+rsz+'% every 30 s')}
+ if(!inU&&uOn){uOn=false;addEv(clk(k)+'  users stop. Booked instalments are still due')}
+ if(inU)addOp(k,rsz,10,true,true);
+ ops.filter(o=>o.st==='waiting'&&o.s===k).forEach(o=>{
+  if(stg===2){o.st='rejected';if(!o.repeat)addEv(clk(k)+'  #'+o.n+' REJECTED: interactive rejection (carryforward over 60 min)')}
+  else if(stg===1&&!o.delayed){o.s=k+1;o.delayed=true;if(!o.repeat)addEv(clk(k)+'  #'+o.n+' delayed: interactive delay (carryforward over 10 min)')}
+  else{o.st='ran';o.ran=k;if(!o.repeat)addEv(clk(k)+'  #'+o.n+' ran: '+o.size+'% → '+o.win+' slices of '+r1(o.size/o.win)+'% until '+clk(k+o.win))}
+ });
+ if(stg===1&&inU&&!hist.some(h=>h&&h.dl))addEv(clk(k)+'  carryforward over 10 min → overage protection used up: interactive delay');
+ const act=ops.filter(o=>o.st==='ran'&&k>=o.ran&&k<o.ran+o.win);
+ const sl=act.filter(o=>!o.repeat).map(o=>({c:o.c,v:o.size/o.win,n:o.n}));
+ const rv=act.filter(o=>o.repeat).reduce((a,o)=>a+o.size/o.win,0);
+ if(rv>0)sl.push({c:REP,v:rv,n:0});
+ const tot=base+sl.reduce((a,b)=>a+b.v,0);let ex=0,rp=0;
+ if(tot>100){ex=tot-100;debt+=ex;addEv(clk(k)+'  closed at '+Math.round(tot)+'% → '+Math.round(ex)+'% added to carryforward')}
+ else{rp=Math.min(debt,100-tot);debt-=rp;if(rp>0)addEv(clk(k)+'  closed at '+Math.round(tot)+'% → '+Math.round(rp)+'% burned down')}
+ hist[k]={b:base,sl,tot,ex,rp,dl:stg===1,d:debt};now++;
+ ops=ops.filter(o=>!(o.repeat&&(o.st==='rejected'||(o.st==='ran'&&now>o.ran+o.win+5))));
+ draw();
+}
+function detail(k){
+ sel=k;let h=hist[k],parts,tot;
+ if(h){parts=['base '+r1(h.b)];h.sl.forEach(p=>parts.push((p.n?'#'+p.n:'users')+' '+r1(p.v)));tot=h.tot;
+  $('det').textContent=clk(k)+' (paid): '+parts.join(' + ')+' = '+Math.round(tot)+'%'+(h.ex>0?' → '+Math.round(h.ex)+'% to carryforward':h.rp>0?' → '+Math.round(h.rp)+'% burndown':'');}
+ else{const f=ops.filter(o=>o.st==='ran'&&k>=o.ran&&k<o.ran+o.win);parts=['base '+base];let rv=0;f.forEach(o=>{if(o.repeat)rv+=o.size/o.win;else parts.push('#'+o.n+' '+r1(o.size/o.win))});if(rv)parts.push('users '+r1(rv));
+  tot=base+f.reduce((a,o)=>a+o.size/o.win,0);$('det').textContent=clk(k)+' (booked, not yet closed): '+parts.join(' + ')+' = '+Math.round(tot)+'%';}
+ draw();
+}
+function draw(){
+ const ink='#5e5e5e';
+ const maxStart=Math.max(0,now-30);
+ if(follow)vs=maxStart;vs=Math.max(0,Math.min(vs,maxStart+20));
+ $('scrub').max=maxStart+20;$('scrub').value=vs;
+ const v0=vs,bw=(W-PL-PR)/VIEW;
+ let vp=null;if(sel>=0&&sel<now&&hist[sel])vp=sel;else if(!follow){const e=Math.min(now-1,v0+VIEW-1);if(e>=0&&hist[e])vp=e}
+ const dv=vp===null?debt:hist[vp].d;
+ let mx=150;for(let k=v0;k<v0+VIEW;k++){const h=hist[k];if(h)mx=Math.max(mx,h.tot)}
+ ops.forEach(o=>{const k=o.st==='ran'?o.ran:o.s;if(!o.repeat&&k>=v0&&k<v0+VIEW)mx=Math.max(mx,o.size)});
+ const MAXY=Math.min(420,Math.ceil(mx/50)*50+20);
+ const y=v=>PT+(H-PT-PB)*(1-Math.min(v,MAXY)/MAXY);
+ let s='';
+ const ra=+$('ra').value,rb=+$('rb').value;
+ if(usersOn()){const a=Math.max(ra,v0),b=Math.min(rb,v0+VIEW);if(b>a){const xa=PL+(a-v0)*bw,xb=PL+(b-v0)*bw;s+=`<rect x="${xa}" y="${H-PB+2}" width="${xb-xa}" height="4" rx="2" fill="${REP}"/>`}}
+ for(let v=0;v<=MAXY;v+=100)s+=`<line x1="${PL}" x2="${W-PR}" y1="${y(v)}" y2="${y(v)}" stroke="${v===0?'#c2c2c2':'rgba(128,128,128,.18)'}"/><text x="${PL-6}" y="${y(v)+4}" text-anchor="end" font-size="11" fill="${ink}">${v}%</text>`;
+ for(let k=v0;k<v0+VIEW;k++){
+  const x=PL+(k-v0)*bw+1,w=bw-2;
+  if(k%4===0)s+=`<text x="${x+w/2}" y="${H-6}" text-anchor="middle" font-size="11" fill="${ink}">${clk(k).slice(0,5)}</text>`;
+  const h=hist[k],past=k<now&&h;
+  const b=past?h.b:base;
+  s+=`<rect x="${x}" y="${y(b)}" width="${w}" height="${y(0)-y(b)}" fill="#5e5e5e" opacity="${past?1:.3}"/>`;
+  let acc=b;
+  const sl=past?h.sl:(()=>{const f=ops.filter(o=>o.st==='ran'&&k>=o.ran&&k<o.ran+o.win);const a=f.filter(o=>!o.repeat).map(o=>({c:o.c,v:o.size/o.win}));const rv=f.filter(o=>o.repeat).reduce((t,o)=>t+o.size/o.win,0);if(rv)a.push({c:REP,v:rv});return a})();
+  sl.forEach(p=>{s+=`<rect x="${x}" y="${y(acc+p.v)}" width="${w}" height="${Math.max(0,y(acc)-y(acc+p.v)-1)}" fill="${p.c}" opacity="${past?1:.3}"/>`;acc+=p.v});
+  if(past&&h.ex>0)s+=`<rect x="${x}" y="${y(h.tot)}" width="${w}" height="${y(100)-y(h.tot)}" fill="url(#hatch)"/><line x1="${x}" x2="${x+w}" y1="${y(h.tot)}" y2="${y(h.tot)}" stroke="#a32d2d" stroke-width="1.5"/>`;
+  if(past&&h.rp>0)s+=`<rect x="${x}" y="${y(h.tot+h.rp)}" width="${w}" height="${y(h.tot)-y(h.tot+h.rp)}" fill="url(#pay)"/>`;
+  if(k===vp&&k!==sel)s+=`<rect x="${x-1}" y="${PT}" width="${w+2}" height="${y(0)-PT}" fill="none" stroke="#C9A227" stroke-width="2"/>`;
+  if(k===sel)s+=`<rect x="${x-1}" y="${PT}" width="${w+2}" height="${y(0)-PT}" fill="none" stroke="#0F2D52" stroke-width="1.5"/>`;
+  s+=`<rect x="${x-1}" y="${PT}" width="${w+2}" height="${y(0)-PT}" fill="transparent" data-k="${k}"/>`;
+ }
+ ops.forEach(o=>{
+  const k=o.st==='ran'?o.ran:o.s;if(o.repeat||k<v0||k>=v0+VIEW)return;
+  const x=PL+(k-v0)*bw+1,w=bw-2;
+  s+=`<rect x="${x}" y="${y(o.size)}" width="${w}" height="${y(0)-y(o.size)}" fill="none" stroke="${o.st==='rejected'?'#a32d2d':o.c}" stroke-width="1.5" stroke-dasharray="3 2" pointer-events="none"/><text x="${x+w/2}" y="${y(o.size)-4}" text-anchor="middle" font-size="11" fill="${ink}">#${o.n}${o.st==='rejected'?' ✕':''}</text>`;
+ });
+ const bl=hist[v0]?hist[v0].b:base;
+ if(bl>=10)s+=`<text x="${PL+4}" y="${y(bl)+13}" font-size="11" fill="#ffffff" pointer-events="none">background ${bl}%</text>`;
+ s+=`<line x1="${PL}" x2="${W-PR}" y1="${y(100)}" y2="${y(100)}" stroke="#0F2D52" stroke-width="1.5" stroke-dasharray="6 4" pointer-events="none"/><text x="${W-PR}" y="${y(100)-5}" text-anchor="end" font-size="11" fill="#0F2D52">100% = what the capacity pays per timepoint</text>`;
+ if(now>=v0&&now<=v0+VIEW){const nx=PL+(now-v0)*bw;s+=`<line x1="${nx}" x2="${nx}" y1="${PT-6}" y2="${y(0)}" stroke="#C9A227" stroke-width="2" pointer-events="none"/><text x="${nx+4}" y="${PT+4}" font-size="11" fill="${ink}">now · booked →</text><text x="${nx-4}" y="${PT+4}" text-anchor="end" font-size="11" fill="${ink}">← paid</text>`}
+ $('g').innerHTML=s;
+ const m=dv/200,st=stage(dv),MX=75,bx=v=>PL+(W-PL-PR)*Math.min(v,MX)/MX;
+ let b=`<rect x="${bx(0)}" y="8" width="${bx(10)-bx(0)}" height="26" fill="#e1f5ee"/><rect x="${bx(10)}" y="8" width="${bx(60)-bx(10)}" height="26" fill="#faeeda"/><rect x="${bx(60)}" y="8" width="${bx(MX)-bx(60)}" height="26" fill="#fcebeb"/>`;
+ b+=`<rect x="${bx(0)}" y="14" width="${Math.max(0,bx(m)-bx(0))}" height="14" rx="3" fill="${['#0f6e56','#ba7517','#a32d2d'][st]}"/>`;
+ [[0,'0'],[10,'10 min'],[60,'60 min']].forEach(([v,l])=>{b+=`<line x1="${bx(v)}" x2="${bx(v)}" y1="6" y2="38" stroke="${ink}"/><text x="${bx(v)}" y="52" text-anchor="middle" font-size="11" fill="${ink}">${l}</text>`});
+ b+=`<text x="${(bx(0)+bx(10))/2}" y="66" text-anchor="middle" font-size="11" fill="#0f6e56"><tspan x="${(bx(0)+bx(10))/2}" dy="0">overage</tspan><tspan x="${(bx(0)+bx(10))/2}" dy="12">protection</tspan></text><text x="${(bx(10)+bx(60))/2}" y="66" text-anchor="middle" font-size="11" fill="#854f0b">interactive delay</text><text x="${(bx(60)+bx(MX))/2}" y="66" text-anchor="middle" font-size="11" fill="#a32d2d">interactive rejection</text>`;
+ b+=`<text x="${W-PR}" y="80" text-anchor="end" font-size="11" font-weight="600" fill="${vp===null?ink:'#C9A227'}">${vp===null?'now · '+clk(now):'looking back · '+clk(vp)}</text>`;
+ $('bucket').innerHTML=b;
+ $('sTl').textContent=vp===null?'Clock':'Looking back at';$('sT').textContent=vp===null?clk(now):clk(vp);$('sT').style.color=vp===null?'':'#C9A227';
+ $('sUl').textContent=vp===null?'Timepoint just closed':'That timepoint';
+ const last=vp===null?hist[now-1]:hist[vp];$('sU').textContent=last?Math.round(last.tot)+'%':'–';
+ $('sD').textContent=(m<10?m.toFixed(1):Math.round(m))+' min';
+ $('sS').textContent=['Overage protection','Interactive delay','Interactive rejection'][st];
+ $('sS').style.color=['var(--text-success)','var(--text-warning)','var(--text-danger)'][st];
+ $('ops').innerHTML=ops.filter(o=>!o.repeat).map(o=>`<span class="op"><i class="sw" style="background:${o.c}"></i>#${o.n} · ${o.size}% · ${o.win/2} min · ${o.st==='ran'?'ran '+clk(o.ran):o.st==='rejected'?'rejected':'runs at '+clk(o.s)}</span>`).join('')+(usersOn()?`<span class="op"><i class="sw" style="background:${REP}"></i>users · ${$('rsz').value}% every 30 s · ${clk(+$('ra').value)}–${clk(+$('rb').value)}</span>`:'');
+ const lg=$('log');lg.textContent='';log.forEach(t=>{const d=document.createElement('div');d.textContent=t;lg.appendChild(d)});
+ $('follow').style.opacity=follow?.5:1;
+}
+function startT(){clearInterval(timer);timer=setInterval(tick,1100/(+$('spd').value))}
+$('play').onclick=()=>{if(timer)stop();else{startT();$('play').innerHTML='<i class="ti ti-player-pause" aria-hidden="true"></i> Pause'}};
+$('spd').oninput=()=>{if(timer)startT()};
+$('step').onclick=tick;
+$('reset').onclick=reset;
+document.querySelectorAll('.sc').forEach(b=>b.onclick=()=>{scen=+b.dataset.s;reset()});
+$('uen').onchange=draw;
+$('st').oninput=e=>$('stO').textContent=clk(+e.target.value);
+$('sz').oninput=e=>$('szO').textContent=e.target.value+'%';
+$('rsz').oninput=e=>{$('rszO').textContent=e.target.value+'%';draw()};
+$('ra').oninput=e=>{$('raO').textContent=clk(+e.target.value);draw()};
+$('rb').oninput=e=>{$('rbO').textContent=clk(+e.target.value);draw()};
+$('wn').oninput=e=>$('wnO').textContent=(+e.target.value/2)+' min';
+$('base').oninput=e=>{base=+e.target.value;$('baseO').textContent=base+'%';draw()};
+$('add').onclick=()=>addOp(+$('st').value,+$('sz').value,+$('wn').value);
+$('left').onclick=()=>{follow=false;vs=Math.max(0,vs-10);draw()};
+$('right').onclick=()=>{follow=false;vs=vs+10;draw()};
+$('scrub').oninput=e=>{follow=false;vs=+e.target.value;draw()};
+$('follow').onclick=()=>{follow=true;sel=-1;draw()};
+$('chart').onclick=e=>{const k=e.target.getAttribute('data-k');if(k!==null)detail(+k)};
+reset();
+</script>
+</body>
+</html>
