@@ -42,6 +42,12 @@ One project runs through the whole season: **Contoso** retail data, from a sourc
 | 0.3 | Tour of the Fabric portal | [📁 open](00-welcome-setup/0.3-tour-of-fabric-portal) | Self-check, naming rules, troubleshooting |
 | 0.4 | The Contoso dataset and the project architecture | [📁 open](00-welcome-setup/0.4-generating-contoso-dataset-and-project-architecture-well-build) | `nb_generate_contoso` notebook · `expected_counts.csv` · ER and architecture diagrams |
 
+### Module 1 · Core Concepts
+
+| # | Lesson | Folder | Inside |
+|:-:|---|---|---|
+| 1.1 | Capacities & F SKUs | [📁 open](01-core-concepts/1.1-capacities-f-skus) | Throttling simulator (one HTML page) · key numbers · Learn links |
+
 > More modules are added as the lessons are published.
 
 ### Extras
